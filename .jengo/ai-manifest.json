@@ -506,6 +506,10 @@
       "description": "Interactive Sqids hashing and unhashing utility."
     },
     {
+      "name": "jengo:sync",
+      "description": "Repairs and synchronizes the .jengo directory structure (config/, cache/, ai/, generated/), auto-detects installed packages into config/installers.php, and synchronizes Vite entrypoints in config/vite.json."
+    },
+    {
       "name": "jengo:vite",
       "description": "Runs Vite development server or build operations."
     }
