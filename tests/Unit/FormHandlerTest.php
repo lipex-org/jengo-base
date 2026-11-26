@@ -14,6 +14,7 @@ use Config\App;
 use Config\Services;
 use Jengo\Base\Attributes\Validate;
 use Jengo\Base\Validation\FormHandler;
+use Jengo\Base\Validation\Step;
 
 if (!class_exists(TestFormHandler::class, false)) {
     class TestFormHandler extends FormHandler
@@ -28,6 +29,40 @@ if (!class_exists(TestFormHandler::class, false)) {
                 'required' => 'The name is required.',
             ]
         ];
+    }
+}
+
+class MultiStepFormHandler extends FormHandler
+{
+    protected array $rules = [
+        'step1_field' => 'required|min_length[3]',
+        'step2_field' => 'required|min_length[5]',
+        'step3_field' => 'required|numeric',
+    ];
+
+    public function stepOne(): Step
+    {
+        return Step::only(['step1_field']);
+    }
+
+    public function stepTwo(): Step
+    {
+        return Step::only(['step2_field']);
+    }
+
+    public function skipStepThree(): Step
+    {
+        return Step::except(['step3_field']);
+    }
+
+    public function badReturn(): string
+    {
+        return 'not-a-step';
+    }
+
+    public function throwingStep(): Step
+    {
+        throw new \Exception('Step method crashed');
     }
 }
 
@@ -112,7 +147,7 @@ final class FormHandlerTest extends CIUnitTestCase
         ]);
 
         $handler = new TestFormHandler();
-        $this->assertFalse($handler->validate($request));
+        $this->assertFalse($handler->validate());
         $this->assertNotEmpty($handler->getErrors());
         $this->assertArrayHasKey('name', $handler->getErrors());
         $this->assertArrayHasKey('email', $handler->getErrors());
@@ -264,5 +299,231 @@ final class FormHandlerTest extends CIUnitTestCase
 
         // Clean up event listener
         Events::removeAllListeners('jengo.form.failed');
+    }
+
+    public function testStepOnlyAndExceptRules()
+    {
+        $baseRules = [
+            'name' => 'required',
+            'email' => 'required|valid_email',
+            'age' => 'permit_empty|numeric',
+        ];
+
+        $onlyStep = Step::only(['name', 'email']);
+        $this->assertTrue($onlyStep->isOnly());
+        $this->assertFalse($onlyStep->isExcept());
+        $filtered = $onlyStep->getRules($baseRules);
+        $this->assertEquals(['name' => 'required', 'email' => 'required|valid_email'], $filtered);
+
+        $exceptStep = Step::except(['age']);
+        $this->assertTrue($exceptStep->isExcept());
+        $this->assertFalse($exceptStep->isOnly());
+        $filteredExcept = $exceptStep->getRules($baseRules);
+        $this->assertEquals(['name' => 'required', 'email' => 'required|valid_email'], $filteredExcept);
+    }
+
+    public function testStepInvalidModeThrows()
+    {
+        $step = new Step('invalid_mode', ['name']);
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('The provided mode for step action is invalid.');
+        $step->getRules(['name' => 'required']);
+    }
+
+    public function testStepCustomMessagesAndRuleMerges()
+    {
+        $step = Step::only(['name'], ['name' => 'required|min_length[5]'], ['name' => ['required' => 'Name is custom required']]);
+        $rules = $step->getRules(['name' => 'required', 'email' => 'required']);
+        $this->assertSame(['name' => 'required|min_length[5]'], $rules);
+
+        $messages = $step->getMessages(['name' => ['required' => 'Old message'], 'email' => ['required' => 'Email required']]);
+        $this->assertSame('Name is custom required', $messages['name']['required']);
+    }
+
+    public function testFormHandlerValidateWithStepMethod()
+    {
+        // Provide only step1_field; step2_field and step3_field are missing
+        $request = $this->createRequest([
+            'step1_field' => 'John',
+        ]);
+
+        $handler = new MultiStepFormHandler($request);
+
+        // Validation for stepOne succeeds because only step1_field is required
+        $this->assertTrue($handler->validate(['step' => 'stepOne']));
+        $this->assertEmpty($handler->getErrors());
+        $this->assertSame('John', $handler->validated()->any('step1_field'));
+    }
+
+    public function testFormHandlerValidateWithDirectStepInstance()
+    {
+        $request = $this->createRequest([
+            'step2_field' => 'ValidStep2Value',
+        ]);
+
+        $handler = new MultiStepFormHandler($request);
+
+        $this->assertTrue($handler->validate(['step' => Step::only(['step2_field'])]));
+        $this->assertSame('ValidStep2Value', $handler->validated()->any('step2_field'));
+    }
+
+    public function testFormHandlerValidateWithInlineOnlyAndExcept()
+    {
+        $request = $this->createRequest([
+            'step1_field' => 'Alice',
+            'step2_field' => 'ValidField2',
+        ]);
+
+        $handler = new MultiStepFormHandler($request);
+
+        // Test inline 'only'
+        $this->assertTrue($handler->validate(['only' => ['step1_field']]));
+        $this->assertSame('Alice', $handler->validated()->any('step1_field'));
+        $this->assertNull($handler->validated()->any('step2_field'));
+
+        // Test inline 'except'
+        $this->assertTrue($handler->validate(['except' => ['step3_field']]));
+        $this->assertSame('Alice', $handler->validated()->any('step1_field'));
+        $this->assertSame('ValidField2', $handler->validated()->any('step2_field'));
+    }
+
+    public function testValidateAttributeWithOptionsStep()
+    {
+        $request = $this->createRequest([
+            'step1_field' => 'BobBuilder',
+        ]);
+
+        // Step one only requires step1_field
+        $attribute = new Validate(MultiStepFormHandler::class, options: ['step' => 'stepOne']);
+        $response = $attribute->before($request);
+
+        $this->assertNull($response);
+        $this->assertInstanceOf(MultiStepFormHandler::class, form());
+        $this->assertSame('BobBuilder', form()->validated()->any('step1_field'));
+    }
+
+    public function testFormHandlerStepMethodExceptions()
+    {
+        $request = $this->createRequest();
+        $handler = new MultiStepFormHandler($request);
+
+        // Non-existent method
+        try {
+            $handler->validate(['step' => 'nonExistentStep']);
+            $this->fail('Expected InvalidArgumentException was not thrown');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertStringContainsString('The step method provided does not exist', $e->getMessage());
+        }
+
+        // Method that does not return Step instance
+        try {
+            $handler->validate(['step' => 'badReturn']);
+            $this->fail('Expected RuntimeException was not thrown');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('must return an instance of', $e->getMessage());
+        }
+
+        // Method that throws during execution
+        try {
+            $handler->validate(['step' => 'throwingStep']);
+            $this->fail('Expected RuntimeException was not thrown');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('An error occurred while running step method', $e->getMessage());
+        }
+    }
+
+    public function testFormHandlerFailHelperReturnsResponse()
+    {
+        $request = $this->createRequest([
+            'name' => 'A', // Fails min_length[3]
+            'email' => 'invalid-email',
+        ], [
+            'Accept' => 'application/json',
+        ]);
+
+        $handler = new TestFormHandler($request);
+        $this->assertFalse($handler->validate());
+
+        $response = $handler->fail();
+        $this->assertInstanceOf(ResponseInterface::class, $response);
+        $this->assertSame(422, $response->getStatusCode());
+    }
+
+    public function testMultiStepAccumulatesValidatedData()
+    {
+        $request = $this->createRequest([
+            'step1_field' => 'Alice',
+            'step2_field' => 'SuperSecret',
+        ]);
+
+        $handler = new MultiStepFormHandler($request);
+
+        // Step 1
+        $this->assertTrue($handler->validate(['step' => 'stepOne']));
+        $this->assertSame('Alice', $handler->validated()->any('step1_field'));
+        $this->assertNull($handler->validated()->any('step2_field'));
+
+        // Step 2
+        $this->assertTrue($handler->validate(['step' => 'stepTwo']));
+        // ValidatedData should accumulate both step 1 and step 2
+        $this->assertSame('Alice', $handler->validated()->any('step1_field'));
+        $this->assertSame('SuperSecret', $handler->validated()->any('step2_field'));
+
+        // Step with 'fresh' => true clears previous validatedData
+        $this->assertTrue($handler->validate(['step' => 'stepOne', 'fresh' => true]));
+        $this->assertSame('Alice', $handler->validated()->any('step1_field'));
+        $this->assertNull($handler->validated()->any('step2_field'));
+    }
+
+    public function testDotNotationStepFilteringAndValidatedData()
+    {
+        $handler = new class extends FormHandler {
+            protected array $rules = [
+                'user.name' => 'required',
+                'user.email' => 'required',
+                'profile.bio' => 'permit_empty',
+            ];
+
+            public function onlyUser(): Step
+            {
+                return Step::only(['user']);
+            }
+
+            public function onlyName(): Step
+            {
+                return Step::only(['user.name']);
+            }
+
+            public function exceptProfile(): Step
+            {
+                return Step::except(['profile']);
+            }
+        };
+
+        $request = $this->createRequest([
+            'user' => [
+                'name' => 'John Doe',
+                'email' => 'john@example.com',
+            ],
+            'profile' => [
+                'bio' => 'Developer',
+            ],
+        ]);
+
+        $handler = new $handler($request);
+
+        // Filter by parent 'user' - should include all user.* rules
+        $this->assertTrue($handler->validate(['step' => 'onlyUser']));
+        $this->assertSame('John Doe', $handler->validated()->any('user.name'));
+        $this->assertSame('john@example.com', $handler->validated()->any('user.email'));
+
+        // Filter by specific sub-key 'user.name'
+        $this->assertTrue($handler->validate(['step' => 'onlyName']));
+        $this->assertSame('John Doe', $handler->validated()->any('user.name'));
+
+        // Filter with except 'profile'
+        $this->assertTrue($handler->validate(['step' => 'exceptProfile']));
+        $this->assertSame('John Doe', $handler->validated()->any('user.name'));
+        $this->assertSame('john@example.com', $handler->validated()->any('user.email'));
     }
 }

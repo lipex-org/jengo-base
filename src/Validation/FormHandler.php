@@ -12,6 +12,7 @@ use CodeIgniter\Validation\Validation;
 use Config\Services;
 use Jengo\Base\Contracts\ResponseModifierInterface;
 
+
 abstract class FormHandler
 {
     /**
@@ -39,6 +40,11 @@ abstract class FormHandler
      * Map of input keys to route parameter indices (e.g. ['id' => 0]).
      */
     protected array $routeParams = [];
+
+    /**
+     * Options for performing validation
+     */
+    protected array $options = [];
 
     /**
      * The last validated form handler instance.
@@ -82,6 +88,16 @@ abstract class FormHandler
     }
 
     /**
+     * Set options for performing validation.
+     */
+    public function setOptions(array $opt): self
+    {
+        $this->options = $opt;
+
+        return $this;
+    } 
+
+    /**
      * Get the last validated form handler instance.
      */
     public static function getLastInstance(): ?FormHandler
@@ -122,9 +138,31 @@ abstract class FormHandler
     }
 
     /**
+     * Determine if a rule key matches a target field directly or via dot notation prefix.
+     */
+    protected function matchesField(string $ruleKey, string $targetField): bool
+    {
+        return $ruleKey === $targetField || str_starts_with($ruleKey, $targetField . '.');
+    }
+
+    /**
+     * Determine if a rule key matches any of the given target fields.
+     */
+    protected function matchesAnyField(string $ruleKey, array $fields): bool
+    {
+        foreach ($fields as $field) {
+            if ($this->matchesField($ruleKey, $field)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Run validation.
      */
-    public function validate(): bool
+    public function validate(array $options = []): bool
     {
         $rules = $this->getRules();
         if (empty($rules)) {
@@ -133,10 +171,66 @@ abstract class FormHandler
             );
         }
 
+        $activeOptions = !empty($options) ? $options : $this->options;
+
         // Reset the validation service state/errors before running
         $this->validator->reset();
 
-        $this->validator->setRules($rules, $this->getMessages());
+        $messages = $this->getMessages();
+
+        // 1. Check if a step method or Step instance is specified in options
+        $stepOption = $activeOptions['step'] ?? null;
+        if (!empty($stepOption)) {
+            $step = null;
+
+            if (is_string($stepOption)) {
+                if (!method_exists($this, $stepOption)) {
+                    throw new \InvalidArgumentException(
+                        'The step method provided does not exist on ' . static::class
+                    );
+                }
+
+                try {
+                    $step = $this->$stepOption();
+                } catch (\Throwable $e) {
+                    throw new \RuntimeException(
+                        'An error occurred while running step method: ' . $e->getMessage(),
+                        previous: $e
+                    );
+                }
+
+                if (!($step instanceof Step)) {
+                    throw new \RuntimeException(
+                        'A step method must return an instance of ' . Step::class
+                    );
+                }
+            } elseif ($stepOption instanceof Step) {
+                $step = $stepOption;
+            }
+
+            if ($step instanceof Step) {
+                $rules = $step->getRules($rules);
+                $messages = $step->getMessages($messages);
+            }
+        }
+
+        // 2. Direct inline 'only' option
+        if (!empty($activeOptions['only']) && is_array($activeOptions['only'])) {
+            $onlyFields = $activeOptions['only'];
+            $rules = array_filter($rules, function ($k) use ($onlyFields) {
+                return $this->matchesAnyField($k, $onlyFields);
+            }, ARRAY_FILTER_USE_KEY);
+        }
+
+        // 3. Direct inline 'except' option
+        if (!empty($activeOptions['except']) && is_array($activeOptions['except'])) {
+            $exceptFields = $activeOptions['except'];
+            $rules = array_filter($rules, function ($k) use ($exceptFields) {
+                return !$this->matchesAnyField($k, $exceptFields);
+            }, ARRAY_FILTER_USE_KEY);
+        }
+
+        $this->validator->setRules($rules, $messages);
 
         // Extract groups
         $get = $this->request->getGet() ?? [];
@@ -215,13 +309,32 @@ abstract class FormHandler
         }
 
         // Filter and build ValidatedData DTO containing only rule-defined keys
-        $rulesKeys = array_flip(array_keys($this->getRules()));
-        $this->validatedData = new ValidatedData(
-            array_intersect_key($get, $rulesKeys),
-            array_intersect_key($post, $rulesKeys),
-            array_intersect_key($json, $rulesKeys),
-            array_intersect_key($routerData, $rulesKeys)
+        // Also include top-level keys for nested dot-notation rules (e.g. 'user' from 'user.address.city')
+        $rootKeys = [];
+        foreach (array_keys($rules) as $ruleName) {
+            $rootKey = explode('.', (string) $ruleName, 2)[0];
+            $rootKeys[$rootKey] = true;
+            $rootKeys[$ruleName] = true;
+        }
+
+        $newValidated = new ValidatedData(
+            array_intersect_key($get, $rootKeys),
+            array_intersect_key($post, $rootKeys),
+            array_intersect_key($json, $rootKeys),
+            array_intersect_key($routerData, $rootKeys)
         );
+
+        if ($this->validatedData !== null && empty($activeOptions['fresh'])) {
+            $this->validatedData = new ValidatedData(
+                array_merge((array) $this->validatedData->get(), array_intersect_key($get, $rootKeys)),
+                array_merge((array) $this->validatedData->post(), array_intersect_key($post, $rootKeys)),
+                array_merge((array) $this->validatedData->json(), array_intersect_key($json, $rootKeys)),
+                array_merge((array) $this->validatedData->router(), array_intersect_key($routerData, $rootKeys))
+            );
+        } else {
+            $this->validatedData = $newValidated;
+        }
+
         $this->errors = null;
 
         return true;
@@ -287,4 +400,9 @@ abstract class FormHandler
             'handler' => static::class,
         ]);
     }
+
+    public function fail(): ResponseInterface
+    {
+        return $this->redirectOrJson($this->getErrors(), $this->request);
+    } 
 }

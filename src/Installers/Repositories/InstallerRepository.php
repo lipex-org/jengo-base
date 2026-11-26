@@ -44,8 +44,10 @@ class InstallerRepository
 
     public static function find(string $name): ?InstallerInterface
     {
+        $normalized = str_starts_with($name, 'jengo:') ? substr($name, 6) : $name;
+
         foreach (self::all() as $installer) {
-            if ($installer::name() === $name) {
+            if ($installer::name() === $name || $installer::name() === $normalized) {
                 return $installer;
             }
         }

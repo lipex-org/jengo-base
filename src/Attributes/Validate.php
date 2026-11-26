@@ -19,7 +19,8 @@ class Validate implements RouteAttributeInterface
      */
     public function __construct(
         private readonly string $handlerClass,
-        private readonly ?string $modifier = null
+        private readonly ?string $modifier = null,
+        private readonly array $options = []
     ) {
     }
 
@@ -43,12 +44,15 @@ class Validate implements RouteAttributeInterface
             $handler->setModifier($this->modifier);
         }
 
+        if (!empty($this->options)) {
+            $handler->setOptions($this->options);
+        }
+
         if (!$handler->validate()) {
             return $handler->redirectOrJson($handler->getErrors(), $request);
         }
 
         FormHandler::setLastInstance($handler);
-
         // Deobfuscate router parameters so the controller receives the real integer IDs directly
         $routeParams = $handler->getRouteParams();
         $obfuscatedFields = $handler->getObfuscatedFields();

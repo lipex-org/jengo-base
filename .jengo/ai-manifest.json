@@ -112,20 +112,33 @@
   "validation": [
     {
       "class": "Jengo\\Base\\Validation\\FormHandler",
-      "description": "Abstract class to define validation rules, custom messages, handle redirect/JSON responses, automatic Sqids deobfuscation, and fetch validated data.",
+      "description": "Abstract class to define validation rules, custom messages, handle redirect/JSON responses, automatic Sqids deobfuscation, step-based validation, and fetch validated data.",
       "properties": {
         "rules": "array of validation rules (e.g. ['email' => 'required|valid_email'])",
         "messages": "array of custom validation error messages",
         "modifier": "?string class-string of ResponseModifierInterface to override response modifier for this form",
         "obfuscatedFields": "array of fields to automatically deobfuscate using Sqids unhashing prior to running validation",
-        "routeParams": "map of input keys to route parameter indices (e.g. ['id' => 0]) to fetch and deobfuscate parameters from matched route URLs"
+        "routeParams": "map of input keys to route parameter indices (e.g. ['id' => 0]) to fetch and deobfuscate parameters from matched route URLs",
+        "options": "array of validation options for step/field filtering (e.g. ['step' => 'stepOne', 'only' => ['email'], 'except' => ['password']])"
       },
       "methods": {
-        "validate": "validate(?RequestInterface $request = null): bool (clears validation cache and runs validation)",
+        "validate": "validate(array $options = []): bool (clears validation cache, evaluates step/only/except options, accumulates ValidatedData, and runs validation)",
         "validated": "validated(): ValidatedData (returns the ValidatedData DTO containing categorized validation results)",
         "getErrors": "getErrors(): array (returns validation errors)",
         "setModifier": "setModifier(string|ResponseModifierInterface $modifier): self (sets per-form modifier)",
-        "getModifier": "getModifier(): ?string (returns configured modifier class)"
+        "getModifier": "getModifier(): ?string (returns configured modifier class)",
+        "setOptions": "setOptions(array $opt): self (sets validation options)",
+        "fail": "fail(): ResponseInterface (convenience shorthand returning redirectOrJson with current errors and request)"
+      }
+    },
+    {
+      "class": "Jengo\\Base\\Validation\\Step",
+      "description": "Represents a step-based field and rule filtering criteria for FormHandler.",
+      "methods": {
+        "only": "only(array $fields, ?array $rules = null, ?array $messages = null): self (creates a step that only validates specified fields and prefix dot-notation paths)",
+        "except": "except(array $fields, ?array $rules = null, ?array $messages = null): self (creates a step that excludes specified fields and prefix dot-notation paths)",
+        "getRules": "getRules(array $rules): array (merges step rules and filters rules according to mode and fields)",
+        "getMessages": "getMessages(?array $defaultMessages = null): array (merges step-specific error messages with default form messages)"
       }
     },
     {
@@ -168,8 +181,8 @@
     },
     {
       "attribute": "Jengo\\Base\\Attributes\\Validate",
-      "description": "Controller class or method Attribute targeting pre-dispatch validation handling using a FormHandler. Supports per-request response modifier override.",
-      "usage": "#[Validate(StoreUserForm::class, modifier: JsonModifier::class)]\npublic function store() { $data = form()->validated(); }"
+      "description": "Controller class or method Attribute targeting pre-dispatch validation handling using a FormHandler. Supports per-request response modifier override and validation options for step/field filtering.",
+      "usage": "#[Validate(StoreUserForm::class, modifier: JsonModifier::class, options: ['step' => 'stepOne'])]\npublic function store() { $data = form()->validated(); }"
     }
   ],
   "events": [
