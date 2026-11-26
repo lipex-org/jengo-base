@@ -30,7 +30,8 @@ class ViteRepository
         ];
     }
 
-    protected string $cacheFile = 'vite_entrypoints.json';
+    protected string $cacheFile = 'config/vite.json';
+    protected string $legacyCacheFile = 'vite_entrypoints.json';
 
     /**
      * @return array{entrypoints: string[], searchPaths: string[]}
@@ -49,8 +50,18 @@ class ViteRepository
 
     protected function loadEntrypoints(bool $reset = false): array
     {
-        if (isProduction() && JengoDirectory::has($this->cacheFile) && !$reset) {
-            return JengoDirectory::readJson($this->cacheFile, []) ?? [];
+        if (isProduction() && !$reset) {
+            if (JengoDirectory::has($this->cacheFile)) {
+                return JengoDirectory::readJson($this->cacheFile, []) ?? [];
+            }
+            if (JengoDirectory::has($this->legacyCacheFile)) {
+                $legacyData = JengoDirectory::readJson($this->legacyCacheFile, []) ?? [];
+                if (!empty($legacyData)) {
+                    JengoDirectory::writeJson($this->cacheFile, $legacyData);
+                    JengoDirectory::delete($this->legacyCacheFile);
+                }
+                return $legacyData;
+            }
         }
 
         // In dev or if cache is missing, scan fresh

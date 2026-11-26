@@ -17,7 +17,8 @@ class InstallerTracker
             $this->file = $file;
             $this->isCustomPath = true;
         } else {
-            $this->file = $file ?? 'installers.php';
+            // Default to config/installers.php in the new directory structure, or specified subpath
+            $this->file = $file ?? 'config/installers.php';
         }
     }
 
@@ -30,7 +31,23 @@ class InstallerTracker
             return require $this->file;
         }
 
-        return JengoDirectory::readPhpArray($this->file, []);
+        // Check if config/installers.php exists
+        if (JengoDirectory::has($this->file)) {
+            return JengoDirectory::readPhpArray($this->file, []);
+        }
+
+        // Backward compatibility: check if legacy root installers.php exists
+        if (JengoDirectory::has('installers.php')) {
+            $legacyData = JengoDirectory::readPhpArray('installers.php', []);
+            // Auto-migrate to config/installers.php if writing to default file
+            if ($this->file === 'config/installers.php' && !empty($legacyData)) {
+                JengoDirectory::writePhpArray('config/installers.php', $legacyData);
+                JengoDirectory::delete('installers.php');
+            }
+            return $legacyData;
+        }
+
+        return [];
     }
 
     public function isInstalled(string $name): bool

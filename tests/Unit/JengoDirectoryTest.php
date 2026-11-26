@@ -33,6 +33,21 @@ final class JengoDirectoryTest extends CIUnitTestCase
         $this->assertStringEndsWith('.jengo' . DIRECTORY_SEPARATOR . 'cache' . DIRECTORY_SEPARATOR . 'bindings.php', $sub);
     }
 
+    public function testDirectoryTierHelpers(): void
+    {
+        $config = JengoDirectory::config('installers.php');
+        $this->assertStringEndsWith('.jengo' . DIRECTORY_SEPARATOR . 'config' . DIRECTORY_SEPARATOR . 'installers.php', $config);
+
+        $cache = JengoDirectory::cache('modules.php');
+        $this->assertStringEndsWith('.jengo' . DIRECTORY_SEPARATOR . 'cache' . DIRECTORY_SEPARATOR . 'modules.php', $cache);
+
+        $ai = JengoDirectory::ai('rules.md');
+        $this->assertStringEndsWith('.jengo' . DIRECTORY_SEPARATOR . 'ai' . DIRECTORY_SEPARATOR . 'rules.md', $ai);
+
+        $generated = JengoDirectory::generated('types/routes.d.ts');
+        $this->assertStringEndsWith('.jengo' . DIRECTORY_SEPARATOR . 'generated' . DIRECTORY_SEPARATOR . 'types' . DIRECTORY_SEPARATOR . 'routes.d.ts', $generated);
+    }
+
     public function testEnsureExistsCreatesDirectoryAndGitignore(): void
     {
         $path = JengoDirectory::ensureExists('cache');
@@ -40,8 +55,9 @@ final class JengoDirectoryTest extends CIUnitTestCase
         $this->assertFileExists(JengoDirectory::path('.gitignore'));
 
         $gitignoreContent = file_get_contents(JengoDirectory::path('.gitignore'));
-        $this->assertStringContainsString('*', $gitignoreContent);
-        $this->assertStringContainsString('!.gitignore', $gitignoreContent);
+        // Must ignore cache/ and NOT ignore everything with *
+        $this->assertStringContainsString('cache/', $gitignoreContent);
+        $this->assertStringNotContainsString("*\n!.gitignore", $gitignoreContent);
     }
 
     public function testPutAndGetAndHas(): void
@@ -53,6 +69,30 @@ final class JengoDirectoryTest extends CIUnitTestCase
 
         $this->assertTrue(JengoDirectory::has('test_file.txt'));
         $this->assertSame('hello jengo', JengoDirectory::get('test_file.txt'));
+    }
+
+    public function testBackwardCompatibilityFallbackToConfig(): void
+    {
+        // Write directly to config/installers.php
+        JengoDirectory::writePhpArray('config/installers.php', ['jengo/auth' => ['installed' => true]]);
+
+        // Reading without 'config/' prefix should still resolve for backward compatibility
+        $this->assertTrue(JengoDirectory::has('installers.php'));
+        $data = JengoDirectory::readPhpArray('installers.php');
+        $this->assertTrue($data['jengo/auth']['installed'] ?? false);
+    }
+
+    public function testClearCacheLeavesConfigAndAiIntact(): void
+    {
+        JengoDirectory::put('config/settings.json', '{"theme":"dark"}');
+        JengoDirectory::put('ai/rules.md', '# AI rules');
+        JengoDirectory::put('cache/modules.php', '<?php return [];');
+
+        JengoDirectory::clearCache();
+
+        $this->assertFalse(JengoDirectory::has('cache/modules.php'));
+        $this->assertTrue(JengoDirectory::has('config/settings.json'));
+        $this->assertTrue(JengoDirectory::has('ai/rules.md'));
     }
 
     public function testWriteAndReadPhpArray(): void

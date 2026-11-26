@@ -22,7 +22,39 @@ class JengoDirectory
     }
 
     /**
-     * Ensure that the .jengo directory (and optional subdirectories) exists and has a .gitignore.
+     * Get the absolute path to a file or folder inside .jengo/config/
+     */
+    public static function config(?string $subpath = null): string
+    {
+        return self::path('config' . ($subpath !== null && $subpath !== '' ? '/' . ltrim($subpath, '/\\') : ''));
+    }
+
+    /**
+     * Get the absolute path to a file or folder inside .jengo/cache/
+     */
+    public static function cache(?string $subpath = null): string
+    {
+        return self::path('cache' . ($subpath !== null && $subpath !== '' ? '/' . ltrim($subpath, '/\\') : ''));
+    }
+
+    /**
+     * Get the absolute path to a file or folder inside .jengo/ai/
+     */
+    public static function ai(?string $subpath = null): string
+    {
+        return self::path('ai' . ($subpath !== null && $subpath !== '' ? '/' . ltrim($subpath, '/\\') : ''));
+    }
+
+    /**
+     * Get the absolute path to a file or folder inside .jengo/generated/
+     */
+    public static function generated(?string $subpath = null): string
+    {
+        return self::path('generated' . ($subpath !== null && $subpath !== '' ? '/' . ltrim($subpath, '/\\') : ''));
+    }
+
+    /**
+     * Ensure that the .jengo directory (and optional subdirectories) exists and has a proper .gitignore.
      */
     public static function ensureExists(?string $subpath = null): string
     {
@@ -35,10 +67,12 @@ class JengoDirectory
             mkdir($dir, 0755, true);
         }
 
-        // Ensure root .jengo directory has a .gitignore
+        // Ensure root .jengo directory has a .gitignore that only ignores ephemeral cache
         $gitignore = self::path('.gitignore');
-        if (! file_exists($gitignore) || file_get_contents($gitignore) === "cache/\n") {
-            file_put_contents($gitignore, "*\n!.gitignore\n");
+        $expectedGitignore = "cache/\n*.tmp\n*.tmp.*\n";
+
+        if (! file_exists($gitignore) || str_contains(file_get_contents($gitignore), "*\n!.gitignore")) {
+            file_put_contents($gitignore, $expectedGitignore);
         }
 
         return $target;
@@ -46,18 +80,48 @@ class JengoDirectory
 
     /**
      * Determine if a file exists inside the .jengo directory.
+     * Also checks in config/ if file doesn't exist at the root (backward-compatibility).
      */
     public static function has(string $file): bool
     {
-        return is_file(self::path($file));
+        if (is_file(self::path($file))) {
+            return true;
+        }
+
+        // Backward compatibility: check in config/
+        if (! str_starts_with($file, 'config/') && is_file(self::config($file))) {
+            return true;
+        }
+
+        return false;
     }
 
     /**
-     * Get the raw contents of a file in .jengo.
+     * Resolve the actual existing path of a file, with backward-compatible fallback to config/.
+     */
+    public static function resolvePath(string $file): string
+    {
+        $direct = self::path($file);
+        if (is_file($direct)) {
+            return $direct;
+        }
+
+        if (! str_starts_with($file, 'config/')) {
+            $configPath = self::config($file);
+            if (is_file($configPath)) {
+                return $configPath;
+            }
+        }
+
+        return $direct;
+    }
+
+    /**
+     * Get the raw contents of a file in .jengo (with fallback to config/).
      */
     public static function get(string $file): ?string
     {
-        $path = self::path($file);
+        $path = self::resolvePath($file);
 
         if (! is_file($path)) {
             return null;
@@ -94,14 +158,14 @@ class JengoDirectory
     }
 
     /**
-     * Read an exported PHP array file from .jengo.
+     * Read an exported PHP array file from .jengo (with fallback to config/).
      *
      * @param array<string, mixed> $default
      * @return array<string, mixed>
      */
     public static function readPhpArray(string $file, array $default = []): array
     {
-        $path = self::path($file);
+        $path = self::resolvePath($file);
 
         if (! is_file($path)) {
             return $default;
@@ -125,7 +189,7 @@ class JengoDirectory
     }
 
     /**
-     * Read JSON data from .jengo.
+     * Read JSON data from .jengo (with fallback to config/).
      */
     public static function readJson(string $file, mixed $default = null): mixed
     {
@@ -147,13 +211,38 @@ class JengoDirectory
      */
     public static function delete(string $file): bool
     {
-        $path = self::path($file);
+        $path = self::resolvePath($file);
 
         if (is_file($path)) {
             return unlink($path);
         }
 
         return false;
+    }
+
+    /**
+     * Clear only the cache directory inside .jengo.
+     */
+    public static function clearCache(): void
+    {
+        $cacheDir = self::cache();
+
+        if (! is_dir($cacheDir)) {
+            return;
+        }
+
+        $items = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($cacheDir, \RecursiveDirectoryIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::CHILD_FIRST
+        );
+
+        foreach ($items as $item) {
+            if ($item->isDir()) {
+                @rmdir($item->getRealPath());
+            } else {
+                @unlink($item->getRealPath());
+            }
+        }
     }
 
     /**
