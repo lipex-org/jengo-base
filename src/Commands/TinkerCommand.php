@@ -7,6 +7,7 @@ namespace Jengo\Base\Commands;
 use CodeIgniter\CLI\BaseCommand;
 use CodeIgniter\CLI\CLI;
 use Jengo\Base\Libraries\JengoShell;
+use Jengo\Base\Support\JengoDirectory;
 use Psy\Configuration;
 use Psy\VersionUpdater\Checker;
 
@@ -15,7 +16,10 @@ class TinkerCommand extends BaseCommand
     protected $group = 'Jengo';
     protected $name = 'jengo:tinker';
     protected $description = 'Interactive PHP REPL preloaded with Jengo CodeIgniter context.';
-    protected $usage = 'jengo:tinker';
+    protected $usage = 'jengo:tinker [--watch=dir1,dir2]';
+    protected $options = [
+        '--watch' => 'Comma-separated list of additional directories to watch for changes.',
+    ];
 
     public function run(array $params)
     {
@@ -28,7 +32,7 @@ class TinkerCommand extends BaseCommand
             CLI::newLine();
             CLI::write("  " . str_repeat('━', 60), 'dark_gray');
             CLI::write("    " . CLI::color('JENGO TINKER SHELL', 'light_cyan'));
-            CLI::write("    " . CLI::color('Interactive REPL - Type "reload" to refresh, "exit" to leave.', 'dark_gray'));
+            CLI::write("    " . CLI::color('Interactive REPL - Type "commands" for helpers, "exit" to leave.', 'dark_gray'));
             CLI::write("  " . str_repeat('━', 60), 'dark_gray');
             CLI::newLine();
         }
@@ -40,11 +44,7 @@ class TinkerCommand extends BaseCommand
 
         $shell = new JengoShell($config);
 
-        $watchPaths = array_filter([
-            defined('APPPATH') ? APPPATH : null,
-            defined('ROOTPATH') ? ROOTPATH . 'src' : null,
-            defined('ROOTPATH') ? ROOTPATH . 'modules' : null,
-        ]);
+        $watchPaths = $this->resolveWatchPaths($params);
         $shell->setWatchConfig($watchPaths, $stateFile, $isReload);
 
         // 2. Preload Jengo helpers & variables into the REPL scope
@@ -71,6 +71,45 @@ class TinkerCommand extends BaseCommand
 
         // 3. Start REPL execution loop
         $shell->run();
+    }
+
+    private function resolveWatchPaths(array $params): array
+    {
+        $paths = array_filter([
+            defined('APPPATH') ? APPPATH : null,
+            defined('ROOTPATH') ? ROOTPATH . 'src' : null,
+            defined('ROOTPATH') ? ROOTPATH . 'modules' : null,
+        ]);
+
+        if (JengoDirectory::has('config/tinker.php')) {
+            $config = JengoDirectory::readPhpArray('config/tinker.php');
+            foreach ($config['watch'] ?? [] as $dir) {
+                if (is_string($dir) && $dir !== '') {
+                    $paths[] = $this->normalizeWatchPath($dir);
+                }
+            }
+        }
+
+        $cliWatch = $params['watch'] ?? CLI::getOption('watch');
+        if (is_string($cliWatch) && $cliWatch !== '') {
+            foreach (explode(',', $cliWatch) as $dir) {
+                $dir = trim($dir);
+                if ($dir !== '') {
+                    $paths[] = $this->normalizeWatchPath($dir);
+                }
+            }
+        }
+
+        return array_values(array_unique($paths));
+    }
+
+    private function normalizeWatchPath(string $path): string
+    {
+        if (str_starts_with($path, '/') || !defined('ROOTPATH')) {
+            return $path;
+        }
+
+        return rtrim(ROOTPATH, '/\\') . DIRECTORY_SEPARATOR . ltrim($path, '/\\');
     }
 
     private function restoreState(string $stateFile): array
