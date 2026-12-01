@@ -16,6 +16,7 @@ class JengoShell extends Shell
     private bool $isReload = false;
     private bool $sqlLogging = false;
     private ?\Closure $sqlListener = null;
+    private array $preloadedShortNames = [];
 
     public function setWatchConfig(array $watchPaths, string $stateFile, bool $isReload = false): void
     {
@@ -48,8 +49,16 @@ class JengoShell extends Shell
             return null;
         }
 
-        if ($this->hasFilesChanged()) {
-            $this->triggerReload('File changes detected.');
+        $changed = $this->getChangedFiles();
+        if (!empty($changed)) {
+            $syntaxError = $this->checkSyntax($changed);
+            if ($syntaxError !== null) {
+                CLI::write('  ✗ Syntax error detected — reload aborted:', 'red');
+                CLI::write('    ' . $syntaxError, 'yellow');
+                return null;
+            }
+
+            $this->triggerReload('File changes detected.', saveState: true, pendingCode: $code);
         }
 
         return parent::addCode($code, $silent);
@@ -74,7 +83,7 @@ class JengoShell extends Shell
             'schema'   => $this->cmdSchema($arg),
             'sql'      => $this->cmdSql($arg),
             'routes'   => $this->cmdRoutes($arg),
-            'config'   => $this->cmdConfig($arg),
+            'cfg'      => $this->cmdConfig($arg),
             'env'      => $this->cmdEnv(),
             'vars'     => $this->cmdVars(),
             'clear'    => $this->cmdClear(),
@@ -91,11 +100,25 @@ class JengoShell extends Shell
 
     private function cmdFresh(): bool
     {
+        $this->cmdClear();
         $this->triggerReload('Fresh session requested.', saveState: false);
         return true;
     }
 
     private function cmdPreload(string $filter): bool
+    {
+        $imported = $this->preloadClasses($filter);
+        $count = count($imported);
+
+        CLI::write("  ✓ Preloaded {$count} class(es).", 'green');
+        foreach ($imported as $fqcn) {
+            CLI::write("    • {$fqcn}", 'dark_gray');
+        }
+
+        return true;
+    }
+
+    public function preloadClasses(string $filter = ''): array
     {
         $groups = [
             'models'      => 'Models',
@@ -124,7 +147,7 @@ class JengoShell extends Shell
             }
         }
 
-        $imported = 0;
+        $imported = [];
 
         foreach ($roots as $baseNs => $basePath) {
             foreach ($targetGroups as $subDir) {
@@ -144,17 +167,37 @@ class JengoShell extends Shell
 
                     $relative = substr($file->getPathname(), strlen($dir) + 1, -4);
                     $fqcn = $baseNs . '\\' . $subDir . '\\' . str_replace('/', '\\', $relative);
+                    $shortName = basename(str_replace('\\', '/', $fqcn));
+
+                    if (isset($this->preloadedShortNames[$shortName])) {
+                        continue;
+                    }
 
                     if (class_exists($fqcn)) {
-                        parent::addCode("use {$fqcn};", true);
-                        $imported++;
+                        $this->preloadedShortNames[$shortName] = $fqcn;
+                        $imported[] = $fqcn;
                     }
                 }
             }
         }
 
-        CLI::write("  ✓ Preloaded {$imported} class(es).", 'green');
-        return true;
+        if (!empty($imported)) {
+            $useStatements = implode("\n", array_map(static fn(string $fqcn): string => "use {$fqcn};", $imported));
+            try {
+                parent::addCode($useStatements, true);
+            } catch (\Throwable) {
+                // Fallback: try individually if a single alias collided
+                foreach ($imported as $fqcn) {
+                    try {
+                        parent::addCode("use {$fqcn};", true);
+                    } catch (\Throwable) {
+                        // Skip colliding alias
+                    }
+                }
+            }
+        }
+
+        return $imported;
     }
 
     private function cmdModules(): bool
@@ -258,17 +301,20 @@ class JengoShell extends Shell
 
     private function cmdRoutes(string $filter): bool
     {
-        $routes = service('routes')->getRoutes();
+        $collection = service('routes')->loadRoutes();
+        $collector = new \CodeIgniter\Router\DefinedRouteCollector($collection);
         $rows = [];
 
-        foreach ($routes as $from => $to) {
-            $handler = is_string($to) ? $to : (is_array($to) ? implode('::', $to) : 'Closure');
+        foreach ($collector->collect() as $route) {
+            $method = strtoupper($route['method']);
+            $uri = $route['route'];
+            $handler = $route['handler'];
 
-            if ($filter !== '' && stripos($from, $filter) === false && stripos($handler, $filter) === false) {
+            if ($filter !== '' && stripos($uri, $filter) === false && stripos($handler, $filter) === false && stripos($method, $filter) === false) {
                 continue;
             }
 
-            $rows[] = [$from, $handler];
+            $rows[] = [$method, $uri, $handler];
         }
 
         if (empty($rows)) {
@@ -276,14 +322,14 @@ class JengoShell extends Shell
             return true;
         }
 
-        CLI::table($rows, ['Route', 'Handler']);
+        CLI::table($rows, ['Method', 'Route', 'Handler']);
         return true;
     }
 
     private function cmdConfig(string $name): bool
     {
         if ($name === '') {
-            CLI::write('  Usage: config <ConfigName> (e.g., config App)', 'yellow');
+            CLI::write('  Usage: cfg <ConfigName> (e.g., cfg App, cfg Filters)', 'yellow');
             return true;
         }
 
@@ -351,7 +397,7 @@ class JengoShell extends Shell
             ['schema <table>',  'Show columns, types, and keys for a table'],
             ['sql on | off',    'Toggle live SQL query logging'],
             ['routes [filter]', 'List registered routes (optionally filtered)'],
-            ['config <Name>',   'Dump a CodeIgniter config class'],
+            ['cfg <Name>',      'Dump a CodeIgniter config class (e.g., cfg Filters)'],
             ['env',             'Show environment, PHP/CI versions, and DB info'],
             ['vars',            'List all variables currently in scope'],
             ['clear',           'Clear the terminal screen'],
@@ -381,18 +427,40 @@ class JengoShell extends Shell
         return $mtimes;
     }
 
-    private function hasFilesChanged(): bool
+    private function getChangedFiles(): array
     {
         if (empty($this->watchPaths)) {
-            return false;
+            return [];
         }
 
         $current = $this->scanMtimes();
+        $changed = [];
 
-        return $current !== $this->fileMtimes;
+        foreach ($current as $path => $mtime) {
+            if (!isset($this->fileMtimes[$path]) || $this->fileMtimes[$path] !== $mtime) {
+                $changed[] = $path;
+            }
+        }
+
+        return $changed;
     }
 
-    private function triggerReload(string $reason, bool $saveState = true): void
+    private function checkSyntax(array $files): ?string
+    {
+        foreach ($files as $file) {
+            $output = [];
+            $exitCode = 0;
+            exec(escapeshellarg(PHP_BINARY) . ' -l ' . escapeshellarg($file) . ' 2>&1', $output, $exitCode);
+
+            if ($exitCode !== 0) {
+                return trim(implode("\n", $output));
+            }
+        }
+
+        return null;
+    }
+
+    private function triggerReload(string $reason, bool $saveState = true, string $pendingCode = ''): void
     {
         if (!function_exists('pcntl_exec')) {
             CLI::write("  ⚠ {$reason} (pcntl_exec unavailable; please restart tinker manually)", 'yellow');
@@ -400,7 +468,7 @@ class JengoShell extends Shell
         }
 
         if ($saveState) {
-            $this->saveState();
+            $this->saveState($pendingCode);
             putenv("JENGO_TINKER_STATE={$this->stateFile}");
         } else {
             @unlink($this->stateFile);
@@ -420,7 +488,7 @@ class JengoShell extends Shell
         pcntl_exec(PHP_BINARY, $argv);
     }
 
-    private function saveState(): void
+    private function saveState(string $pendingCode = ''): void
     {
         $excluded = ['app', 'db', '_', '_e', '__out', '__file', '__line', '__dir', '__class', '__method', '__function', '__namespace'];
         $scope = $this->getScopeVariables();
@@ -446,8 +514,9 @@ class JengoShell extends Shell
         }
 
         $payload = json_encode([
-            'variables' => $serializable,
-            'dropped' => $dropped,
+            'variables'   => $serializable,
+            'dropped'     => $dropped,
+            'pendingCode' => $pendingCode,
         ]);
 
         file_put_contents($this->stateFile, $payload);

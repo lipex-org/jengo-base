@@ -16,9 +16,10 @@ class TinkerCommand extends BaseCommand
     protected $group = 'Jengo';
     protected $name = 'jengo:tinker';
     protected $description = 'Interactive PHP REPL preloaded with Jengo CodeIgniter context.';
-    protected $usage = 'jengo:tinker [--watch=dir1,dir2]';
+    protected $usage = 'jengo:tinker [--watch=dir1,dir2] [--preload]';
     protected $options = [
-        '--watch' => 'Comma-separated list of additional directories to watch for changes.',
+        '--watch'   => 'Comma-separated list of additional directories to watch for changes.',
+        '--preload' => 'Automatically preload App and Module classes on startup.',
     ];
 
     public function run(array $params)
@@ -38,9 +39,11 @@ class TinkerCommand extends BaseCommand
         }
 
         // 1. Configure PsySH shell
+        JengoDirectory::ensureExists();
         $config = new Configuration();
         $config->setUpdateCheck(Checker::NEVER);
         $config->setStartupMessage('');
+        $config->setHistoryFile(JengoDirectory::cache('tinker_history'));
 
         $shell = new JengoShell($config);
 
@@ -53,9 +56,12 @@ class TinkerCommand extends BaseCommand
             'db' => \Config\Database::connect(),
         ];
 
+        $pendingCode = '';
+
         if ($isReload) {
             $restored = $this->restoreState($stateFile);
             $scope = array_merge($scope, $restored['variables']);
+            $pendingCode = $restored['pendingCode'];
 
             $count = count($restored['variables']);
             CLI::write("  ✓ Reloaded ({$count} variable(s) restored).", 'green');
@@ -69,8 +75,30 @@ class TinkerCommand extends BaseCommand
 
         $shell->setScopeVariables($scope);
 
+        if ($this->shouldAutoPreload($params)) {
+            $shell->preloadClasses();
+        }
+
+        if ($pendingCode !== '') {
+            $shell->addInput($pendingCode);
+        }
+
         // 3. Start REPL execution loop
         $shell->run();
+    }
+
+    private function shouldAutoPreload(array $params): bool
+    {
+        if (isset($params['preload']) || CLI::getOption('preload') !== null) {
+            return true;
+        }
+
+        if (JengoDirectory::has('config/tinker.php')) {
+            $config = JengoDirectory::readPhpArray('config/tinker.php');
+            return (bool) ($config['preload'] ?? false);
+        }
+
+        return false;
     }
 
     private function resolveWatchPaths(array $params): array
@@ -119,7 +147,7 @@ class TinkerCommand extends BaseCommand
 
         $data = json_decode($raw ?: '', true);
         if (!is_array($data)) {
-            return ['variables' => [], 'dropped' => []];
+            return ['variables' => [], 'dropped' => [], 'pendingCode' => ''];
         }
 
         $variables = [];
@@ -134,8 +162,9 @@ class TinkerCommand extends BaseCommand
         }
 
         return [
-            'variables' => $variables,
-            'dropped' => $dropped,
+            'variables'   => $variables,
+            'dropped'     => $dropped,
+            'pendingCode' => (string) ($data['pendingCode'] ?? ''),
         ];
     }
 }
