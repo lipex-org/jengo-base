@@ -6,6 +6,7 @@ namespace Jengo\Base\Libraries;
 
 use CodeIgniter\CLI\CLI;
 use CodeIgniter\Events\Events;
+use Jengo\Base\Support\JengoDirectory;
 use Psy\Shell;
 
 class JengoShell extends Shell
@@ -77,6 +78,9 @@ class JengoShell extends Shell
         return match ($cmd) {
             'reload'   => $this->cmdReload(),
             'fresh'    => $this->cmdFresh(),
+            'save'     => $this->cmdSave($arg),
+            'resume'   => $this->cmdResume($arg),
+            'sessions' => $this->cmdSessions(),
             'preload'  => $this->cmdPreload($arg),
             'modules'  => $this->cmdModules(),
             'tables'   => $this->cmdTables(),
@@ -103,6 +107,100 @@ class JengoShell extends Shell
         $this->cmdClear();
         $this->triggerReload('Fresh session requested.', saveState: false);
         return true;
+    }
+
+    private function cmdSave(string $name): bool
+    {
+        $sessionName = $name !== '' ? preg_replace('/[^a-zA-Z0-9_-]/', '_', $name) : 'last';
+        $count = $this->saveSession($sessionName);
+        CLI::write("  ✓ Saved session '{$sessionName}' ({$count} variable(s)).", 'green');
+        return true;
+    }
+
+    private function cmdResume(string $name): bool
+    {
+        $sessionName = $name !== '' ? preg_replace('/[^a-zA-Z0-9_-]/', '_', $name) : 'last';
+        $file = $this->getSessionPath($sessionName);
+
+        if (!is_file($file)) {
+            CLI::write("  ✗ No cached session found for '{$sessionName}'.", 'red');
+            return true;
+        }
+
+        $data = json_decode((string) file_get_contents($file), true);
+        if (!is_array($data)) {
+            CLI::write("  ✗ Failed to read session '{$sessionName}'.", 'red');
+            return true;
+        }
+
+        $scope = $this->getScopeVariables();
+        $restored = 0;
+        $dropped = $data['dropped'] ?? [];
+
+        foreach ($data['variables'] ?? [] as $key => $serialized) {
+            try {
+                $scope[$key] = unserialize($serialized);
+                $restored++;
+            } catch (\Throwable) {
+                $dropped[] = '$' . $key;
+            }
+        }
+
+        $this->setScopeVariables($scope);
+        CLI::write("  ✓ Resumed session '{$sessionName}' ({$restored} variable(s) restored).", 'green');
+
+        if (!empty($dropped)) {
+            CLI::write('  ⚠ Dropped non-serializable: ' . implode(', ', array_unique($dropped)), 'yellow');
+        }
+
+        return true;
+    }
+
+    private function cmdSessions(): bool
+    {
+        $dir = JengoDirectory::cache('tinker_sessions');
+        if (!is_dir($dir)) {
+            CLI::write('  No cached sessions found.', 'dark_gray');
+            return true;
+        }
+
+        $files = glob($dir . '/*.json') ?: [];
+        if (empty($files)) {
+            CLI::write('  No cached sessions found.', 'dark_gray');
+            return true;
+        }
+
+        $rows = [];
+        foreach ($files as $file) {
+            $name = basename($file, '.json');
+            $data = json_decode((string) file_get_contents($file), true);
+            $count = count($data['variables'] ?? []);
+            $savedAt = $data['saved_at'] ?? date('Y-m-d H:i:s', filemtime($file));
+            $rows[] = [$name, (string) $count, $savedAt];
+        }
+
+        CLI::table($rows, ['Session', 'Variables', 'Saved At']);
+        return true;
+    }
+
+    public function saveSession(string $name = 'last'): int
+    {
+        $payload = $this->buildStatePayload();
+        $payload['saved_at'] = date('Y-m-d H:i:s');
+
+        $file = $this->getSessionPath($name);
+        $dir = dirname($file);
+        if (!is_dir($dir)) {
+            mkdir($dir, 0755, true);
+        }
+
+        file_put_contents($file, json_encode($payload));
+        return count($payload['variables']);
+    }
+
+    private function getSessionPath(string $name): string
+    {
+        return JengoDirectory::cache('tinker_sessions/' . $name . '.json');
     }
 
     private function cmdPreload(string $filter): bool
@@ -392,7 +490,10 @@ class JengoShell extends Shell
             ['preload [target]', 'Auto-import App & Module classes (or filter: models, modules, Blog)'],
             ['modules',          'List all discovered Jengo modules'],
             ['reload',           'Hot-reload modified files while keeping session variables'],
-            ['fresh',           'Reset session variables and restart a clean shell'],
+            ['fresh',            'Reset session variables and restart a clean shell'],
+            ['save [name]',      'Cache current session variables (default: last)'],
+            ['resume [name]',    'Restore a previously cached session (default: last)'],
+            ['sessions',         'List all cached Tinker sessions'],
             ['tables',          'List all database tables'],
             ['schema <table>',  'Show columns, types, and keys for a table'],
             ['sql on | off',    'Toggle live SQL query logging'],
@@ -490,6 +591,11 @@ class JengoShell extends Shell
 
     private function saveState(string $pendingCode = ''): void
     {
+        file_put_contents($this->stateFile, json_encode($this->buildStatePayload($pendingCode)));
+    }
+
+    private function buildStatePayload(string $pendingCode = ''): array
+    {
         $excluded = ['app', 'db', '_', '_e', '__out', '__file', '__line', '__dir', '__class', '__method', '__function', '__namespace'];
         $scope = $this->getScopeVariables();
         $serializable = [];
@@ -506,19 +612,16 @@ class JengoShell extends Shell
             }
 
             try {
-                $serialized = serialize($value);
-                $serializable[$key] = $serialized;
+                $serializable[$key] = serialize($value);
             } catch (\Throwable) {
                 $dropped[] = '$' . $key;
             }
         }
 
-        $payload = json_encode([
+        return [
             'variables'   => $serializable,
             'dropped'     => $dropped,
             'pendingCode' => $pendingCode,
-        ]);
-
-        file_put_contents($this->stateFile, $payload);
+        ];
     }
 }
