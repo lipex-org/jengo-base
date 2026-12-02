@@ -85,6 +85,9 @@ class TinkerCommand extends BaseCommand
 
         // 3. Start REPL execution loop
         $shell->run();
+
+        // 4. Cache session variables on exit for `resume`
+        $shell->saveSession('last');
     }
 
     private function shouldAutoPreload(array $params): bool
