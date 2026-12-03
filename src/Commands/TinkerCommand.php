@@ -16,10 +16,11 @@ class TinkerCommand extends BaseCommand
     protected $group = 'Jengo';
     protected $name = 'jengo:tinker';
     protected $description = 'Interactive PHP REPL preloaded with Jengo CodeIgniter context.';
-    protected $usage = 'jengo:tinker [--watch=dir1,dir2] [--preload]';
+    protected $usage = 'jengo:tinker [--watch=dir1,dir2] [--preload] [--resume[=session]]';
     protected $options = [
         '--watch'   => 'Comma-separated list of additional directories to watch for changes.',
         '--preload' => 'Automatically preload App and Module classes on startup.',
+        '--resume'  => 'Resume a cached session on startup (default: last). Append =name to resume a named session.',
     ];
 
     public function run(array $params)
@@ -75,6 +76,11 @@ class TinkerCommand extends BaseCommand
 
         $shell->setScopeVariables($scope);
 
+        $resumeName = $this->resolveResumeName($params);
+        if ($resumeName !== null && ! $isReload) {
+            $shell->restoreSession($resumeName);
+        }
+
         if ($this->shouldAutoPreload($params)) {
             $shell->preloadClasses();
         }
@@ -87,7 +93,31 @@ class TinkerCommand extends BaseCommand
         $shell->run();
 
         // 4. Cache session variables on exit for `resume`
-        $shell->saveSession('last');
+        try {
+            $shell->saveSession('last');
+        } catch (\Throwable $e) {
+            CLI::write('  ⚠ Could not cache the session: ' . $e->getMessage(), 'yellow');
+        }
+    }
+
+    private function resolveResumeName(array $params): ?string
+    {
+        $resume = $params['resume'] ?? CLI::getOption('resume');
+
+        if ($resume === null) {
+            foreach (array_merge($params, CLI::getOptions()) as $key => $value) {
+                if (str_starts_with((string) $key, 'resume=')) {
+                    $resume = substr((string) $key, strlen('resume='));
+                    break;
+                }
+            }
+        }
+
+        if ($resume === null || $resume === false) {
+            return null;
+        }
+
+        return is_string($resume) && $resume !== '' ? $resume : 'last';
     }
 
     private function shouldAutoPreload(array $params): bool
