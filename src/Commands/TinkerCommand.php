@@ -65,10 +65,10 @@ class TinkerCommand extends BaseCommand
             $pendingCode = $restored['pendingCode'];
 
             $count = count($restored['variables']);
-            CLI::write("  ✓ Reloaded ({$count} variable(s) restored).", 'green');
+            CLI::write("  " . CLI::color(' INFO ', 'white', 'blue') . " Reloaded ({$count} variable(s) restored).");
 
             if (!empty($restored['dropped'])) {
-                CLI::write('  ⚠ Dropped non-serializable: ' . implode(', ', $restored['dropped']), 'yellow');
+                CLI::write("  " . CLI::color(' WARN ', 'black', 'yellow') . ' Dropped non-serializable: ' . implode(', ', $restored['dropped']));
             }
 
             CLI::newLine();
@@ -89,14 +89,25 @@ class TinkerCommand extends BaseCommand
             $shell->addInput($pendingCode);
         }
 
+        if (function_exists('pcntl_async_signals') && function_exists('pcntl_signal')) {
+            pcntl_async_signals(true);
+            pcntl_signal(SIGINT, static function (): void {
+                CLI::newLine();
+                CLI::write('  ' . CLI::color(' WARN ', 'black', 'yellow') . ' Ctrl+C is disabled. Type "exit" to leave and save your session.');
+            });
+        }
+
         // 3. Start REPL execution loop
         $shell->run();
 
         // 4. Cache session variables on exit for `resume`
         try {
-            $shell->saveSession('last');
+            $saved = $shell->saveSession('last');
+            CLI::newLine();
+            CLI::write('  ' . CLI::color(' INFO ', 'white', 'blue') . " Session saved ({$saved} variable(s)). Goodbye!");
+            CLI::newLine();
         } catch (\Throwable $e) {
-            CLI::write('  ⚠ Could not cache the session: ' . $e->getMessage(), 'yellow');
+            CLI::write('  ' . CLI::color(' WARN ', 'black', 'yellow') . ' Could not cache the session: ' . $e->getMessage());
         }
     }
 
