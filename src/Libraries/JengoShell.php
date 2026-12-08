@@ -7,7 +7,10 @@ namespace Jengo\Base\Libraries;
 use CodeIgniter\CLI\CLI;
 use CodeIgniter\Events\Events;
 use Jengo\Base\Support\JengoDirectory;
+use Psy\Exception\BreakException;
 use Psy\Shell;
+use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Output\OutputInterface;
 
 class JengoShell extends Shell
 {
@@ -18,6 +21,29 @@ class JengoShell extends Shell
     private bool $sqlLogging = false;
     private ?\Closure $sqlListener = null;
     private array $preloadedShortNames = [];
+    private bool $interruptRequested = false;
+    private mixed $originalInterruptHandler = null;
+    private bool $originalInterruptHandlerSaved = false;
+
+    private function info(string $message): void
+    {
+        CLI::write('  ' . CLI::color(' INFO ', 'white', 'blue') . ' ' . $message);
+    }
+
+    private function success(string $message): void
+    {
+        CLI::write('  ' . CLI::color(' DONE ', 'black', 'green') . ' ' . $message);
+    }
+
+    private function warn(string $message): void
+    {
+        CLI::write('  ' . CLI::color(' WARN ', 'black', 'yellow') . ' ' . $message);
+    }
+
+    private function error(string $message): void
+    {
+        CLI::write('  ' . CLI::color(' ERROR ', 'white', 'red') . ' ' . $message);
+    }
 
     public function setWatchConfig(array $watchPaths, string $stateFile, bool $isReload = false): void
     {
@@ -25,6 +51,119 @@ class JengoShell extends Shell
         $this->stateFile = $stateFile;
         $this->isReload = $isReload;
         $this->fileMtimes = $this->scanMtimes();
+    }
+
+    public function run(?InputInterface $input = null, ?OutputInterface $output = null): int
+    {
+        // Keep Symfony Console from installing its own SIGINT exit handler.
+        if (method_exists($this, 'setSignalsToDispatchEvent')) {
+            $this->setSignalsToDispatchEvent();
+        }
+
+        $this->installInterruptGuard();
+
+        try {
+            return parent::run($input, $output);
+        } finally {
+            $this->restoreInterruptGuard();
+        }
+    }
+
+    public function afterLoop()
+    {
+        parent::afterLoop();
+        $this->installInterruptGuard();
+    }
+
+    protected function readline(bool $interactive = true)
+    {
+        try {
+            $line = parent::readline($interactive);
+        } catch (BreakException $e) {
+            if ($this->interruptRequested) {
+                $this->interruptRequested = false;
+                CLI::write('  ⚠ Ctrl+C is disabled in Jengo Tinker. Type "exit" to leave the REPL.', 'yellow');
+
+                return '';
+            }
+
+            if ($interactive && $this->isInteractiveTty()) {
+                CLI::write('  ⚠ Ctrl+D is disabled in Jengo Tinker. Type "exit" to leave the REPL.', 'yellow');
+
+                return '';
+            }
+
+            throw $e;
+        }
+
+        if ($this->interruptRequested) {
+            $this->interruptRequested = false;
+            CLI::write('  ⚠ Ctrl+C is disabled in Jengo Tinker. Type "exit" to leave the REPL.', 'yellow');
+
+            return '';
+        }
+
+        if ($line === false && $interactive && $this->isInteractiveTty()) {
+            CLI::write('  ⚠ Ctrl+D is disabled in Jengo Tinker. Type "exit" to leave the REPL.', 'yellow');
+
+            return '';
+        }
+
+        return $line;
+    }
+
+    protected function runCommand(string $input)
+    {
+        $normalized = strtolower(rtrim(trim($input), ';'));
+
+        if (in_array($normalized, ['exit', 'quit', 'q'], true)) {
+            $this->cmdExit();
+        }
+
+        return parent::runCommand($input);
+    }
+
+    private function cmdExit(): bool
+    {
+        try {
+            $this->saveSession('last');
+        } catch (\Throwable $e) {
+            CLI::write('  ⚠ Could not cache the session: ' . $e->getMessage(), 'yellow');
+        }
+
+        // PsySH prints the single "INFO  Goodbye." line for this BreakException.
+        throw new BreakException('Goodbye');
+    }
+
+    private function installInterruptGuard(): void
+    {
+        if (!function_exists('pcntl_signal') || !defined('SIGINT')) {
+            return;
+        }
+
+        if (!$this->originalInterruptHandlerSaved) {
+            $this->originalInterruptHandler = pcntl_signal_get_handler(SIGINT);
+            $this->originalInterruptHandlerSaved = true;
+        }
+
+        pcntl_async_signals(true);
+        pcntl_signal(SIGINT, function (): void {
+            $this->interruptRequested = true;
+        });
+    }
+
+    private function restoreInterruptGuard(): void
+    {
+        if (!function_exists('pcntl_signal') || !defined('SIGINT')) {
+            return;
+        }
+
+        pcntl_signal(SIGINT, $this->originalInterruptHandler ?? SIG_DFL);
+    }
+
+    private function isInteractiveTty(): bool
+    {
+        return defined('STDIN') && is_resource(STDIN) && @stream_isatty(STDIN);
     }
 
     protected function getHeader(): string
@@ -54,7 +193,7 @@ class JengoShell extends Shell
         if (!empty($changed)) {
             $syntaxError = $this->checkSyntax($changed);
             if ($syntaxError !== null) {
-                CLI::write('  ✗ Syntax error detected — reload aborted:', 'red');
+                $this->error('Syntax error detected — reload aborted:');
                 CLI::write('    ' . $syntaxError, 'yellow');
                 return null;
             }
@@ -76,6 +215,12 @@ class JengoShell extends Shell
         $arg = trim($parts[1] ?? '');
 
         return match ($cmd) {
+            'exit'     => $this->cmdExit(),
+            'exit()'   => $this->cmdExit(),
+            'quit'     => $this->cmdExit(),
+            'quit()'   => $this->cmdExit(),
+            'q'        => $this->cmdExit(),
+            'q()'      => $this->cmdExit(),
             'reload'   => $this->cmdReload(),
             'fresh'    => $this->cmdFresh(),
             'save'     => $this->cmdSave($arg),
@@ -113,24 +258,31 @@ class JengoShell extends Shell
     {
         $sessionName = $name !== '' ? preg_replace('/[^a-zA-Z0-9_-]/', '_', $name) : 'last';
         $count = $this->saveSession($sessionName);
-        CLI::write("  ✓ Saved session '{$sessionName}' ({$count} variable(s)).", 'green');
+        $this->success("Saved session '{$sessionName}' ({$count} variable(s)).");
         return true;
     }
 
     private function cmdResume(string $name): bool
+    {
+        $this->restoreSession($name);
+
+        return true;
+    }
+
+    public function restoreSession(string $name = 'last'): bool
     {
         $sessionName = $name !== '' ? preg_replace('/[^a-zA-Z0-9_-]/', '_', $name) : 'last';
         $file = $this->getSessionPath($sessionName);
 
         if (!is_file($file)) {
             CLI::write("  ✗ No cached session found for '{$sessionName}'.", 'red');
-            return true;
+            return false;
         }
 
         $data = json_decode((string) file_get_contents($file), true);
         if (!is_array($data)) {
             CLI::write("  ✗ Failed to read session '{$sessionName}'.", 'red');
-            return true;
+            return false;
         }
 
         $scope = $this->getScopeVariables();
@@ -147,10 +299,10 @@ class JengoShell extends Shell
         }
 
         $this->setScopeVariables($scope);
-        CLI::write("  ✓ Resumed session '{$sessionName}' ({$restored} variable(s) restored).", 'green');
+        $this->success("Resumed session '{$sessionName}' ({$restored} variable(s) restored).");
 
         if (!empty($dropped)) {
-            CLI::write('  ⚠ Dropped non-serializable: ' . implode(', ', array_unique($dropped)), 'yellow');
+            $this->warn('Dropped non-serializable: ' . implode(', ', array_unique($dropped)));
         }
 
         return true;
@@ -208,7 +360,7 @@ class JengoShell extends Shell
         $imported = $this->preloadClasses($filter);
         $count = count($imported);
 
-        CLI::write("  ✓ Preloaded {$count} class(es).", 'green');
+        $this->success("Preloaded {$count} class(es).");
         foreach ($imported as $fqcn) {
             CLI::write("    • {$fqcn}", 'dark_gray');
         }
@@ -345,7 +497,7 @@ class JengoShell extends Shell
         $db = \Config\Database::connect();
 
         if (!$db->tableExists($table)) {
-            CLI::write("  ✗ Table '{$table}' does not exist.", 'red');
+            $this->error("Table '{$table}' does not exist.");
             return true;
         }
 
@@ -378,7 +530,7 @@ class JengoShell extends Shell
                 Events::on('DBQuery', $this->sqlListener);
                 $this->sqlLogging = true;
             }
-            CLI::write('  ✓ SQL query logging enabled.', 'green');
+            $this->success('SQL query logging enabled.');
             return true;
         }
 
@@ -388,12 +540,12 @@ class JengoShell extends Shell
                 $this->sqlListener = null;
                 $this->sqlLogging = false;
             }
-            CLI::write('  ✓ SQL query logging disabled.', 'yellow');
+            $this->warn('SQL query logging disabled.');
             return true;
         }
 
         $status = $this->sqlLogging ? 'on' : 'off';
-        CLI::write("  SQL logging is currently {$status}. Usage: sql on | sql off", 'cyan');
+        $this->info("SQL logging is currently {$status}. Usage: sql on | sql off");
         return true;
     }
 
@@ -433,7 +585,7 @@ class JengoShell extends Shell
 
         $cfg = config($name);
         if ($cfg === null) {
-            CLI::write("  ✗ Config '{$name}' not found.", 'red');
+            $this->error("Config '{$name}' not found.");
             return true;
         }
 
@@ -502,6 +654,7 @@ class JengoShell extends Shell
             ['env',             'Show environment, PHP/CI versions, and DB info'],
             ['vars',            'List all variables currently in scope'],
             ['clear',           'Clear the terminal screen'],
+            ['exit (or quit, q)', 'Save the session and leave the REPL'],
             ['commands',        'Show this command reference'],
         ];
 
@@ -564,7 +717,7 @@ class JengoShell extends Shell
     private function triggerReload(string $reason, bool $saveState = true, string $pendingCode = ''): void
     {
         if (!function_exists('pcntl_exec')) {
-            CLI::write("  ⚠ {$reason} (pcntl_exec unavailable; please restart tinker manually)", 'yellow');
+            $this->warn("{$reason} (pcntl_exec unavailable; please restart tinker manually)");
             return;
         }
 
@@ -577,7 +730,7 @@ class JengoShell extends Shell
         }
 
         CLI::newLine();
-        CLI::write("  ↻ {$reason} Reloading tinker...", 'cyan');
+        $this->info("{$reason} Reloading tinker...");
 
         $argv = $_SERVER['argv'];
         if (defined('ROOTPATH') && is_file(ROOTPATH . 'spark')) {
