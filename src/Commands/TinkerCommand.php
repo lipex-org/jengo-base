@@ -16,10 +16,11 @@ class TinkerCommand extends BaseCommand
     protected $group = 'Jengo';
     protected $name = 'jengo:tinker';
     protected $description = 'Interactive PHP REPL preloaded with Jengo CodeIgniter context.';
-    protected $usage = 'jengo:tinker [--watch=dir1,dir2] [--preload]';
+    protected $usage = 'jengo:tinker [--watch=dir1,dir2] [--preload] [--resume[=session]]';
     protected $options = [
         '--watch'   => 'Comma-separated list of additional directories to watch for changes.',
         '--preload' => 'Automatically preload App and Module classes on startup.',
+        '--resume'  => 'Resume a cached session on startup (default: last). Append =name to resume a named session.',
     ];
 
     public function run(array $params)
@@ -64,16 +65,21 @@ class TinkerCommand extends BaseCommand
             $pendingCode = $restored['pendingCode'];
 
             $count = count($restored['variables']);
-            CLI::write("  ✓ Reloaded ({$count} variable(s) restored).", 'green');
+            CLI::write("  " . CLI::color(' INFO ', 'white', 'blue') . " Reloaded ({$count} variable(s) restored).");
 
             if (!empty($restored['dropped'])) {
-                CLI::write('  ⚠ Dropped non-serializable: ' . implode(', ', $restored['dropped']), 'yellow');
+                CLI::write("  " . CLI::color(' WARN ', 'black', 'yellow') . ' Dropped non-serializable: ' . implode(', ', $restored['dropped']));
             }
 
             CLI::newLine();
         }
 
         $shell->setScopeVariables($scope);
+
+        $resumeName = $this->resolveResumeName($params);
+        if ($resumeName !== null && ! $isReload) {
+            $shell->restoreSession($resumeName);
+        }
 
         if ($this->shouldAutoPreload($params)) {
             $shell->preloadClasses();
@@ -83,11 +89,46 @@ class TinkerCommand extends BaseCommand
             $shell->addInput($pendingCode);
         }
 
+        if (function_exists('pcntl_async_signals') && function_exists('pcntl_signal')) {
+            pcntl_async_signals(true);
+            pcntl_signal(SIGINT, static function (): void {
+                CLI::newLine();
+                CLI::write('  ' . CLI::color(' WARN ', 'black', 'yellow') . ' Ctrl+C is disabled. Type "exit" to leave and save your session.');
+            });
+        }
+
         // 3. Start REPL execution loop
         $shell->run();
 
         // 4. Cache session variables on exit for `resume`
-        $shell->saveSession('last');
+        try {
+            $saved = $shell->saveSession('last');
+            CLI::newLine();
+            CLI::write('  ' . CLI::color(' INFO ', 'white', 'blue') . " Session saved ({$saved} variable(s)). Goodbye!");
+            CLI::newLine();
+        } catch (\Throwable $e) {
+            CLI::write('  ' . CLI::color(' WARN ', 'black', 'yellow') . ' Could not cache the session: ' . $e->getMessage());
+        }
+    }
+
+    private function resolveResumeName(array $params): ?string
+    {
+        $resume = $params['resume'] ?? CLI::getOption('resume');
+
+        if ($resume === null) {
+            foreach (array_merge($params, CLI::getOptions()) as $key => $value) {
+                if (str_starts_with((string) $key, 'resume=')) {
+                    $resume = substr((string) $key, strlen('resume='));
+                    break;
+                }
+            }
+        }
+
+        if ($resume === null || $resume === false) {
+            return null;
+        }
+
+        return is_string($resume) && $resume !== '' ? $resume : 'last';
     }
 
     private function shouldAutoPreload(array $params): bool
