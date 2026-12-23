@@ -95,7 +95,7 @@ abstract class FormHandler
         $this->options = $opt;
 
         return $this;
-    } 
+    }
 
     /**
      * Get the last validated form handler instance.
@@ -160,6 +160,77 @@ abstract class FormHandler
     }
 
     /**
+     * Invoke a validation hook, trimming the supplied arguments to the
+     * number of parameters the (possibly overridden) hook method accepts.
+     *
+     * This keeps default no-op hooks backward compatible while allowing
+     * subclasses to declare only the parameters they need.
+     */
+    protected function callHook(string $method, array $args): mixed
+    {
+        $ref = new \ReflectionMethod($this, $method);
+
+        if ($ref->isVariadic()) {
+            return $ref->invoke($this, ...$args);
+        }
+
+        $count = $ref->getNumberOfParameters();
+
+        return $ref->invoke($this, ...array_slice($args, 0, $count));
+    }
+
+    /**
+     * Hook: invoked before validation runs.
+     *
+     * Default no-op. Subclasses may override to perform side effects or
+     * abort validation (return false). May also return an array of rules,
+     * or ['rules' => ..., 'messages' => ...], to override them.
+     */
+    public function beforeValidation(): mixed
+    {
+        return null;
+    }
+
+    /**
+     * Hook: transform validation rules (and optionally messages) before
+     * they are applied. Default returns the rules unchanged.
+     *
+     * @param array $rules
+     * @param array $messages
+     * @param array $options
+     * @return array
+     */
+    public function transformRules(array $rules = []): mixed
+    {
+        return $rules;
+    }
+
+    /**
+     * Hook: invoked after validation completes (success or failure).
+     *
+     * Default no-op. Receives whether validation passed.
+     *
+     * @param bool $passed
+     */
+    public function afterValidation(bool $passed = true): mixed
+    {
+        return null;
+    }
+
+    /**
+     * Hook: invoked after validated data has been built (success only).
+     *
+     * Default no-op. Receives the validated data. May return a ValidatedData
+     * instance to replace it.
+     *
+     * @param mixed $validatedData
+     */
+    public function afterValidated(mixed $validatedData = null): mixed
+    {
+        return null;
+    }
+
+    /**
      * Run validation.
      */
     public function validate(array $options = []): bool
@@ -173,10 +244,31 @@ abstract class FormHandler
 
         $activeOptions = !empty($options) ? $options : $this->options;
 
+        $messages = $this->getMessages();
+
+        // Hook: beforeValidation (may abort or transform rules/messages)
+        $beforeResult = $this->callHook('beforeValidation', [$rules, $messages, $activeOptions]);
+        if ($beforeResult === false) {
+            $this->errors = [];
+            $this->validatedData = null;
+
+            $this->callHook('afterValidation', [false]);
+
+            return false;
+        }
+        if (is_array($beforeResult)) {
+            if (isset($beforeResult['rules']) && is_array($beforeResult['rules'])) {
+                $rules = $beforeResult['rules'];
+                if (isset($beforeResult['messages']) && is_array($beforeResult['messages'])) {
+                    $messages = $beforeResult['messages'];
+                }
+            } else {
+                $rules = $beforeResult;
+            }
+        }
+
         // Reset the validation service state/errors before running
         $this->validator->reset();
-
-        $messages = $this->getMessages();
 
         // 1. Check if a step method or Step instance is specified in options
         $stepOption = $activeOptions['step'] ?? null;
@@ -230,6 +322,19 @@ abstract class FormHandler
             }, ARRAY_FILTER_USE_KEY);
         }
 
+        // Hook: transformRules (may transform rules/messages)
+        $transformResult = $this->callHook('transformRules', [$rules, $messages, $activeOptions]);
+        if (is_array($transformResult)) {
+            if (isset($transformResult['rules']) && is_array($transformResult['rules'])) {
+                $rules = $transformResult['rules'];
+                if (isset($transformResult['messages']) && is_array($transformResult['messages'])) {
+                    $messages = $transformResult['messages'];
+                }
+            } else {
+                $rules = $transformResult;
+            }
+        }
+
         $this->validator->setRules($rules, $messages);
 
         // Extract groups
@@ -273,6 +378,8 @@ abstract class FormHandler
         if (!$this->validator->run($flatData)) {
             $this->errors = $this->validator->getErrors();
             $this->validatedData = null;
+
+            $this->callHook('afterValidation', [false, $this->errors, $activeOptions]);
 
             return false;
         }
@@ -335,7 +442,18 @@ abstract class FormHandler
             $this->validatedData = $newValidated;
         }
 
+        // Hook: afterValidated (may replace validated data)
+        $afterValidatedResult = $this->callHook('afterValidated', [$this->validatedData, $activeOptions]);
+        if ($afterValidatedResult instanceof ValidatedData) {
+            $this->validatedData = $afterValidatedResult;
+        }
+
         $this->errors = null;
+
+        $afterValidationResult = $this->callHook('afterValidation', [true, [], $activeOptions]);
+        if (is_bool($afterValidationResult)) {
+            // Result override on success is ignored to preserve validated data integrity
+        }
 
         return true;
     }
@@ -404,5 +522,5 @@ abstract class FormHandler
     public function fail(): ResponseInterface
     {
         return $this->redirectOrJson($this->getErrors(), $this->request);
-    } 
+    }
 }
