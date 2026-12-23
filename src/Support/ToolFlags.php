@@ -169,7 +169,7 @@ class ToolFlags
         $envName = $manager === 'composer' ? self::ENV_COMPOSER : self::ENV_PM;
         $raw     = $env !== null
             ? ($env[$envName] ?? '')
-            : (getenv($envName) ?: '');
+            : (getenv($envName) === false ? '' : (string) getenv($envName));
 
         return self::parseEnvironmentValue((string) $raw, $envName);
     }

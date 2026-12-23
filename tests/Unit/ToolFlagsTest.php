@@ -167,4 +167,32 @@ final class ToolFlagsTest extends TestCase
 
         $this->assertSame(['--legacy-peer-deps'], $pm->getFlags());
     }
+
+    public function testApplyToCommandUsesEnvironmentFallback(): void
+    {
+        $previousArgv = $_SERVER['argv'] ?? null;
+        $previousEnv  = getenv('JENGO_PM_FLAGS');
+
+        $_SERVER['argv'] = ['bin'];
+        putenv('JENGO_PM_FLAGS=--legacy-peer-deps');
+
+        try {
+            $this->assertSame(
+                "npm install '--legacy-peer-deps'",
+                ToolFlags::applyToCommand('npm install')
+            );
+        } finally {
+            if ($previousArgv === null) {
+                unset($_SERVER['argv']);
+            } else {
+                $_SERVER['argv'] = $previousArgv;
+            }
+
+            if ($previousEnv === false) {
+                putenv('JENGO_PM_FLAGS');
+            } else {
+                putenv('JENGO_PM_FLAGS=' . $previousEnv);
+            }
+        }
+    }
 }
