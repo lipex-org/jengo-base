@@ -9,6 +9,7 @@ use CodeIgniter\CLI\CLI;
 use Jengo\Base\Installers\Libraries\InstallerRunner;
 use Jengo\Base\Installers\Libraries\InstallerTracker;
 use Jengo\Base\Installers\Repositories\InstallerRepository;
+use Jengo\Base\Support\ToolFlags;
 
 class InstallCommand extends BaseCommand
 {
@@ -38,6 +39,8 @@ class InstallCommand extends BaseCommand
 
     public function run(array $params)
     {
+        $this->renderToolFlags();
+
         $isNoCheck = CLI::getOption('no-check') !== null;
         $isForce = CLI::getOption('force') !== null;
         $isShow = CLI::getOption('show') !== null;
@@ -207,6 +210,13 @@ class InstallCommand extends BaseCommand
         }
 
         $this->showSuccess($ranInstallers, $except);
+    }
+
+    private function renderToolFlags(): void
+    {
+        foreach (ToolFlags::active() as $manager => $flags) {
+            CLI::write('Package manager flags (' . $manager . '): ' . implode(' ', $flags), 'cyan');
+        }
     }
 
     public function showSuccess(array $ran, array $skipped): void

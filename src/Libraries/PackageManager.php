@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Jengo\Base\Libraries;
 
 use CodeIgniter\CLI\CLI;
+use Jengo\Base\Support\ToolFlags;
 
 /**
  * Agnostic Package Manager Library.
@@ -13,16 +14,38 @@ use CodeIgniter\CLI\CLI;
 class PackageManager
 {
     protected string $type; // 'php' or 'node'
-    protected string $manager; // 'composer', 'npm', 'pnpm', 'yarn'
+    protected string $manager; // 'composer', 'npm', 'pnpm', 'yarn', 'bun'
+    protected array $flags = [];
 
     public function __construct(string $manager = 'npm')
     {
         $this->manager = $manager;
         $this->type = ($manager === 'composer') ? 'php' : 'node';
+        $this->flags = ToolFlags::resolve($manager);
 
         if ($this->type === 'node') {
             self::ensureGitignore();
         }
+    }
+
+    /**
+     * Replace the resolved flags with an explicit argument list.
+     *
+     * @param array<int, string> $flags
+     */
+    public function withFlags(array $flags): static
+    {
+        $this->flags = $flags;
+
+        return $this;
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    public function getFlags(): array
+    {
+        return $this->flags;
     }
 
     public static function init(string $manager = 'npm'): self
@@ -142,6 +165,10 @@ class PackageManager
     {
         if ($this->type === 'node') {
             self::ensureGitignore($cwd);
+        }
+
+        if ($this->flags !== [] && ToolFlags::managerFromCommand($command) === $this->manager) {
+            $command = ToolFlags::appendToCommand($command, $this->flags);
         }
 
         $originalCwd = getcwd();

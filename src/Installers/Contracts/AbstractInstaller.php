@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Jengo\Base\Installers\Contracts;
 
 use CodeIgniter\CLI\CLI;
+use Jengo\Base\Support\ToolFlags;
 use Jengo\Base\Traits\HasClientAssets;
 use Jengo\Base\Traits\IsSetupOrInstaller;
 
@@ -36,6 +37,8 @@ abstract class AbstractInstaller implements InstallerInterface
 
     protected function run(string $command): void
     {
+        $command = ToolFlags::applyToCommand($command);
+
         $cwd = getcwd();
 
         CLI::newLine();

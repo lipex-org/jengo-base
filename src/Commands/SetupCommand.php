@@ -4,6 +4,7 @@ namespace Jengo\Base\Commands;
 
 use CodeIgniter\CLI\BaseCommand;
 use CodeIgniter\CLI\CLI;
+use Jengo\Base\Support\ToolFlags;
 
 class SetupCommand extends BaseCommand
 {
@@ -60,6 +61,10 @@ class SetupCommand extends BaseCommand
 
     public function run(array $params)
     {
+        foreach (ToolFlags::active() as $manager => $flags) {
+            CLI::write('Package manager flags (' . $manager . '): ' . implode(' ', $flags), 'cyan');
+        }
+
         $name = $params[0] ?? CLI::getSegment(2);
 
         if ($name) {
